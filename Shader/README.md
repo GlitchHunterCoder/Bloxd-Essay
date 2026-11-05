@@ -36,12 +36,12 @@ MyShader/
 - Pack.json
 ```js
 {
-    "apiVersion": 4,
+    "apiVersion": 5,
     "name": "My Pack"
     "author": "optional name"
 }
 ```
-apiVersion must be 4
+apiVersion must be 5
 name can be whatever you want
 author is optional
 
@@ -52,9 +52,9 @@ NOTES ON FINDINGS which differ from SPECS:
 
 note from dev before we begin
 ```wgsl
-// Engine-provided and read-only to packs. apiVersion 4.
+// The Bloxd shader pack API, apiVersion 5. Read-only, prepended to all packs.
 
-// These functions return 1 value per frame, the same for every call site.
+// These functions return the same value for the entire frame.
 ```
 
 </details>
@@ -71,28 +71,8 @@ note from dev before we begin
 const bloxdPi: f32 = 3.1415926535898;
 const bloxdTau: f32 = 6.2831853071796;
 
-// Each bit of the binary representation of blockFlags is a flag corresponding
-// to a collection of blocks. The collections overlap, so blocks can be in 0-2+.
-// (blockFlags & bloxdBlockFlagRock) != 0 // The block has this flag.
-// (blockFlags & bloxdBlockFlagRock) == 0 // The block doesn't have this flag.
-
-// Opaque blocks, leaves and ice included. Not glass, water, spawners, etc.
-const bloxdBlockFlagOpaque: u32 = 1;
-
-// These blocks emit light, e.g. neon, portals, lamps, lava, and glowing ores.
-const bloxdBlockFlagEmissive: u32 = 2;
-
-// 'Leafy', e.g. leaves, and grass blocks. Not cacti, mushroom blocks or hay.
-const bloxdBlockFlagVegetation: u32 = 4;
-
-// Dirt and soil, grass blocks included. Rocky Dirt is both dirt and rock.
-const bloxdBlockFlagDirt: u32 = 8;
-
-// Sand, Red Sand, and every sandstone, which is rock too.
-const bloxdBlockFlagSand: u32 = 16;
-
-// Stone variants, and more, e.g. gravel, ores, sandstone, magma and obsidian.
-const bloxdBlockFlagRock: u32 = 32;
+// Blocks along each side of a chunk.
+const bloxdChunkSize: i32 = 32;
 ```
   
 </details>
@@ -108,7 +88,6 @@ const bloxdBlockFlagRock: u32 = 32;
 these are toggles in your code, based on how and where its used, will alter your code and or api as well
 ```wgsl
 BLOXD_STRICT // "use strict" of shaders, prevent stuff like `discard;` from being used
-BLOXD_LIGHTING // bloxd lighting toggle
 BLOXD_ALPHA // is shader accepting alpha values
 BLOXD_SCENE_DEPTH // not too sure
 //they are either defined or not
@@ -140,6 +119,7 @@ These can be thought as types
 
 struct BloxdPackInputs {
     seconds: f32,
+    lit: u32,
     renderOffset: vec3i,
     sunDirection: vec3f,
     eyePosition: vec3f,
@@ -148,59 +128,101 @@ struct BloxdPackInputs {
 
 // === EXTERNAL ===
 
+// What kind of block, item or lifeform a face is. Any number of flags may be
+// set, possibly even none. For example, sandstone is sand and rock.
+struct BloxdFlags {
+    opaque: bool,     // Opaque blocks, i.e. full cubes with no gaps or holes.
+    emissive: bool,   // Blocks that emit light, e.g. lava and glowing ores.
+    vegetation: bool, // Leaves, grass blocks and leafy plants, e.g. tall grass.
+    dirt: bool,       // Soil, grass blocks included. Rocky Dirt is rock too.
+    sand: bool,       // Sand, Red Sand and every sandstone, which is rock too.
+    rock: bool,       // Stone variants, and more, e.g. gravel, ores and magma.
+
+    // Drawn as block models, so never part of terrain or flagged as opaque.
+    slab: bool,       // Half blocks.
+    stairs: bool,     // Stairs and corner stairs.
+    flat: bool,       // Planes, e.g. tall grass, flowers, crops and cobwebs.
+
+    placed: bool,     // Blocks placed as part of chunks. Not items or vehicles.
+    held: bool,       // Items in a hand, in first or third person.
+    dropped: bool,    // Dropped items, on the ground, on a belt or in a pipe.
+    thrown: bool,     // Items in flight, e.g. snowballs, arrows and rockets.
+
+    lifeform: bool,   // Players, mobs and NPCs. Includes armour and cosmetics.
+}
+
 struct BloxdVertexIn {
-    position: vec3f, // Render position.
-    normal: vec3f,   // Unit vector direction pointing away from the face.
-    blockFlags: u32, // What kind of block. See bloxdBlockFlag*.
+    position: vec3f,      // Render position.
+    normal: vec3f,        // Unit vector pointing away from the face.
+    localPosition: vec3f, // A model's local coordinates. 0 for terrain/liquid.
+    flags: BloxdFlags,    // What kind of block, item or lifeform.
 }
 
 struct BloxdVertex {
-    position: vec3f, // The render position output.
+    position: vec3f,      // The render position output.
 }
 
 struct BloxdSurfaceIn {
-    colour: vec3f,   // RGB colour = texture * tint * ambient occlusion.
-    alpha: f32,      // Opacity.
-    normal: vec3f,   // Unit vector direction pointing away from the face.
-    position: vec3f, // Render position.
-    blockFlags: u32, // What kind of block. See bloxdBlockFlag*.
+    colour: vec3f,        // RGB colour = texture * tint * ambient occlusion.
+    alpha: f32,           // Opacity.
 
-    // These are 0 if the face has no texture.
+    // Enchanted items and armour only, all 0 for anything else.
+    enchantTier: u32,     // 1-5 for Tier 1-5.
+    enchantColour: vec4f, // RGB enchant colour, and its animated alpha.
+    enchantSpeed: f32,    // How fast the pattern moves, faster at higher tiers.
+
+    // Players and mobs only, 0 for anything else: RGB overlay colour, e.g. the
+    // red flash when hurt, and its alpha. bloxdLitColour mixes it into colour.
+    overlayColour: vec4f,
+
+    // These mean the same as in BloxdVertexIn, after the vertex hook.
+    position: vec3f,      // Render position.
+    normal: vec3f,        // Unit vector pointing away from the face.
+    localPosition: vec3f, // A model's local coordinates. 0 for terrain/liquid.
+    flags: BloxdFlags,    // What kind of block, item or lifeform.
+
+    // These are all 0 if the face has no texture. Most models use textureId 0.
     textureId: u32,       // This face's texture. Compare with bloxdTextureId*.
     textureRotation: u32, // Quarter turns clockwise, which bloxdTexel applies.
-    uv: vec2f,            // Texture coordinates in blocks; fract(uv) is drawn.
+    uv: vec2f,            // The texture spans 0-1. fract(uv) is drawn.
     mipLevel: f32,        // Texture mipmap level. 0 = full size, 1 = half, etc.
 }
 
 struct BloxdSurface {
-    colour: vec3f,   // RGB colour output.
+    colour: vec3f,        // RGB colour output.
 #ifdef BLOXD_ALPHA
-    alpha: f32,      // Opacity output.
+    alpha: f32,           // Opacity output.
 #endif
-    emission: vec3f, // Emissive RGB output, added after lighting, before fog.
+    emission: vec3f,      // Emissive RGB, added after lighting, before fog.
+    enchantColour: vec4f, // Enchant output, mixed in by bloxdLitColour.
+    overlayColour: vec4f, // Overlay output, mixed in by bloxdLitColour.
 }
 
 // blockLight, skyLight and heldLight are 0-1, from the 0-15 light levels on an
 // ease-out curve, e.g. 6->0.45, 12->0.92. They all exclude ambientLightColour.
+// bloxdLitColour lights a surface from these as the engine does.
 struct BloxdLightIn {
-    litColour: vec3f,  // RGB surface colour, lit, before emission and fog.
-    directional: f32,  // Summed Lambert from directional lights; 0 when off.
+    litColour: vec3f,  // Lit and enchanted RGB colour, before emission and fog.
+    directional: f32,  // Summed Lambert from directional lights; 0 if none.
+    diffuse: vec3f,    // The material's RGB response to directional light.
+    emissive: vec3f,   // The material's RGB glow, added to directional light.
     ambient: vec3f,    // RGB ambient colour, added to directional light.
-    blockLight: vec3f, // RGB block light; 0 without BLOXD_LIGHTING.
-    skyLight: f32,     // Sky light; 1 without BLOXD_LIGHTING.
-    ambientLightColour: vec3f, // Minimum RGB light; 1 without BLOXD_LIGHTING.
-    skyLightColour: vec3f, // RGB colour of skyLight; 1 without BLOXD_LIGHTING.
-    heldLight: vec3f,  // 0 without BLOXD_LIGHTING. 0 with no light source held.
-    fogColour: vec3f,  // The game's RGB fog colour. 0 when the game has no fog.
+    blockLight: vec3f, // RGB block light; 0 when !bloxdLit().
+    skyLight: f32,     // Sky light; 1 when !bloxdLit().
+    ambientLightColour: vec3f, // Minimum RGB light; 1 when !bloxdLit().
+    skyLightColour: vec3f, // RGB colour of skyLight; 1 when !bloxdLit().
+    heldLight: vec3f,  // RGB held light; 0 when !bloxdLit() or no light held.
+    fogColour: vec3f,  // The game's RGB fog colour; 0 when the game has no fog.
     fogAlpha: f32,     // 0 = no fog, 1 = only fogColour.
-    position: vec3f,   // Render position.
-    normal: vec3f,     // Unit vector direction pointing away from the face.
-    blockFlags: u32,   // What kind of block. See bloxdBlockFlag*.
 
-    // These are 0 if the face has no texture.
+    // These are the same as in BloxdSurfaceIn.
+    position: vec3f,      // Render position.
+    normal: vec3f,        // Unit vector pointing away from the face.
+    localPosition: vec3f, // A model's local coordinates. 0 for terrain/liquid.
+    flags: BloxdFlags,    // What kind of block, item or lifeform.
     textureId: u32,       // This face's texture. Compare with bloxdTextureId*.
     textureRotation: u32, // Quarter turns clockwise, which bloxdTexel applies.
-    uv: vec2f,            // Texture coordinates in blocks; fract(uv) is drawn.
+    uv: vec2f,            // The texture spans 0-1. fract(uv) is drawn.
     mipLevel: f32,        // Texture mipmap level. 0 = full size, 1 = half, etc.
 }
 
@@ -234,14 +256,14 @@ fn bloxdEyePosition() -> vec3f {
     return bloxdPackInputs.eyePosition;
 }
 
+// Integer distance, in blocks: render position + this offset = world position.
 // Changes as the player travels, so render positions stay close to 0,0,0.
-// Integer distance, in blocks. Render position + this offset = world position.
-// See bloxdWorldPosition for how this can be used.
+// See bloxdWorldPosition for one way to use it.
 fn bloxdRenderOffset() -> vec3i {
     return bloxdPackInputs.renderOffset;
 }
 
-// This unit vector points towards the sun, in world orientation; 0 when no sun.
+// The unit vector towards the sun, in world orientation; 0 when there's no sun.
 fn bloxdSunDirection() -> vec3f {
     return bloxdPackInputs.sunDirection;
 }
@@ -252,19 +274,49 @@ fn bloxdSeconds() -> f32 {
     return bloxdPackInputs.seconds;
 }
 
+// Whether block and sky lighting is on. When it's off, BloxdLightIn's
+// blockLight and heldLight are 0, and its skyLight and light colours are 1.
+fn bloxdLit() -> bool {
+    return bloxdPackInputs.lit != 0u;
+}
+
 // Convert a render position to a world position, with possible f32 inaccuracy.
 fn bloxdWorldPosition(position: vec3f) -> vec3f {
     return position + vec3f(bloxdRenderOffset());
 }
 
-// Using a fragment's position and normal, identify the block's world position.
-fn bloxdFragmentBlockPosition(position: vec3f, normal: vec3f) -> vec3i {
-    return vec3i(floor(position - normal * 0.5)) + bloxdRenderOffset();
-}
-
-// Applies this fragment's fog to colour, as the engine does.
+// Apply this fragment's fog to colour, as the engine does.
 fn bloxdApplyFog(colour: vec3f, light: BloxdLightIn) -> vec3f {
     return mix(colour, light.fogColour, light.fogAlpha);
+}
+
+// How the face's material and angle light it: directional light on its
+// diffuse colour, plus its emissive and ambient terms, clamped to 0-1.
+fn bloxdShading(light: BloxdLightIn) -> vec3f {
+    let diffuse = light.directional * light.diffuse;
+    return saturate(diffuse + light.emissive + light.ambient);
+}
+
+// The world's light at this fragment: the brightest of block, sky and held
+// light, none below ambientLightColour.
+fn bloxdWorldLight(light: BloxdLightIn) -> vec3f {
+    let ambientLight = light.ambientLightColour;
+    let blockLight = ambientLight + light.blockLight * (1.0 - ambientLight);
+    let skyLight = mix(ambientLight, light.skyLightColour, light.skyLight);
+    let heldLight = ambientLight + light.heldLight * (1.0 - ambientLight);
+    return max(max(blockLight, skyLight), heldLight);
+}
+
+// The surface's colour lit as the engine does, before emission and fog:
+// mixed with overlayColour, then bloxdShading, then mixed with
+// enchantColour, then bloxdWorldLight.
+fn bloxdLitColour(surface: BloxdSurface, light: BloxdLightIn) -> vec3f {
+    let overlay = surface.overlayColour;
+    let overlaid = mix(surface.colour, overlay.rgb, overlay.a);
+    let shaded = bloxdShading(light) * overlaid;
+    let enchant = surface.enchantColour;
+    let enchanted = mix(shaded, enchant.rgb, enchant.a);
+    return max(enchanted * bloxdWorldLight(light), vec3f(0.0));
 }
 
 // === BLOXD SHADER ===
@@ -274,15 +326,20 @@ fn bloxdDefaultVertex(vertex: BloxdVertexIn) -> BloxdVertex {
 }
 
 fn bloxdDefaultSurface(surface: BloxdSurfaceIn) -> BloxdSurface {
+    return BloxdSurface(
+        surface.colour,
 #ifdef BLOXD_ALPHA
-    return BloxdSurface(surface.colour, surface.alpha, vec3f(0.0));
-#else
-    return BloxdSurface(surface.colour, vec3f(0.0));
+        surface.alpha,
 #endif
+        vec3f(0.0),
+        surface.enchantColour,
+        surface.overlayColour,
+    );
 }
 
 fn bloxdDefaultLight(surface: BloxdSurface, light: BloxdLightIn) -> BloxdLight {
-    return BloxdLight(bloxdApplyFog(light.litColour + surface.emission, light));
+    let lit = bloxdLitColour(surface, light);
+    return BloxdLight(bloxdApplyFog(lit + surface.emission, light));
 }
 ```
 
@@ -299,13 +356,53 @@ fn bloxdDefaultLight(surface: BloxdSurface, light: BloxdLightIn) -> BloxdLight {
 You return the results back into these callbacks
 
 ```wgsl
-fn bloxdTerrainVertex(vertex: bloxdVertexIn) -> bloxdVertex {}
-fn bloxdTerrainSurface(vertex: bloxdSurfaceIn) -> bloxdSurface {}
-fn bloxdTerrainLight(surface: bloxdSurface, light: bloxdLightIn) -> bloxdLight {}
+// All blocks but water and block models use terrain hooks.
+#ifndef BLOXD_STRICT
+// Strict games keep terrain where it is. Without the #ifndef, this hook would
+// turn the whole shader pack off there.
+fn bloxdTerrainVertex(vertex: BloxdVertexIn) -> BloxdVertex {
+    return bloxdDefaultVertex(vertex);
+}
+#endif
 
-fn bloxdLiquidVertex(vertex: bloxdVertexIn) -> bloxdVertex {}
-fn bloxdLiquidSurface(vertex: bloxdSurfaceIn) -> bloxdSurface {}
-fn bloxdLiquidLight(surface: bloxdSurface, light: bloxdLightIn) -> bloxdLight {}
+fn bloxdTerrainSurface(surface: BloxdSurfaceIn) -> BloxdSurface {
+    return bloxdDefaultSurface(surface);
+}
+
+fn bloxdTerrainLight(surface: BloxdSurface, light: BloxdLightIn) -> BloxdLight {
+    return bloxdDefaultLight(surface, light);
+}
+
+// Water uses liquid hooks. To share code with another hook, define a function
+// and call it from both places.
+#ifndef BLOXD_STRICT
+fn bloxdLiquidVertex(vertex: BloxdVertexIn) -> BloxdVertex {
+    return bloxdDefaultVertex(vertex);
+}
+#endif
+
+fn bloxdLiquidSurface(surface: BloxdSurfaceIn) -> BloxdSurface {
+    return bloxdDefaultSurface(surface);
+}
+
+fn bloxdLiquidLight(surface: BloxdSurface, light: BloxdLightIn) -> BloxdLight {
+    return bloxdDefaultLight(surface, light);
+}
+
+// Models: block models such as slabs and plants, items, players and mobs.
+#ifndef BLOXD_STRICT
+fn bloxdModelVertex(vertex: BloxdVertexIn) -> BloxdVertex {
+    return bloxdDefaultVertex(vertex);
+}
+#endif
+
+fn bloxdModelSurface(surface: BloxdSurfaceIn) -> BloxdSurface {
+    return bloxdDefaultSurface(surface);
+}
+
+fn bloxdModelLight(surface: BloxdSurface, light: BloxdLightIn) -> BloxdLight {
+    return bloxdDefaultLight(surface, light);
+}
 ```
 
 </details>
@@ -959,6 +1056,282 @@ fn bloxdTerrainLight(surface: bloxdSurface, light: bloxdLightIn) -> bloxdLight {
 fn bloxdLiquidVertex(vertex: bloxdVertexIn) -> bloxdVertex {}
 fn bloxdLiquidSurface(vertex: bloxdSurfaceIn) -> bloxdSurface {}
 fn bloxdLiquidLight(surface: bloxdSurface, light: bloxdLightIn) -> bloxdLight {}
+```
+
+</details>
+
+<details>
+
+<summary>
+
+## Version 5
+
+</summary>
+
+```wgsl
+// The Bloxd shader pack API, apiVersion 5. Read-only, prepended to all packs.
+
+struct BloxdPackInputs {
+    seconds: f32,
+    lit: u32,
+    renderOffset: vec3i,
+    sunDirection: vec3f,
+    eyePosition: vec3f,
+}
+@group(3) @binding(0) var<uniform> bloxdPackInputs: BloxdPackInputs;
+
+const bloxdPi: f32 = 3.1415926535898;
+const bloxdTau: f32 = 6.2831853071796;
+
+// Blocks along each side of a chunk.
+const bloxdChunkSize: i32 = 32;
+
+// These functions return the same value for the entire frame.
+
+// The camera's render position.
+fn bloxdEyePosition() -> vec3f {
+    return bloxdPackInputs.eyePosition;
+}
+
+// Integer distance, in blocks: render position + this offset = world position.
+// Changes as the player travels, so render positions stay close to 0,0,0.
+// See bloxdWorldPosition for one way to use it.
+fn bloxdRenderOffset() -> vec3i {
+    return bloxdPackInputs.renderOffset;
+}
+
+// The unit vector towards the sun, in world orientation; 0 when there's no sun.
+fn bloxdSunDirection() -> vec3f {
+    return bloxdPackInputs.sunDirection;
+}
+
+// Seconds since the page loaded. As an f32, it has sub-millisecond precision
+// for the first 4.5 hours. Get a recurring timer using bloxdSeconds() % period.
+fn bloxdSeconds() -> f32 {
+    return bloxdPackInputs.seconds;
+}
+
+// Whether block and sky lighting is on. When it's off, BloxdLightIn's
+// blockLight and heldLight are 0, and its skyLight and light colours are 1.
+fn bloxdLit() -> bool {
+    return bloxdPackInputs.lit != 0u;
+}
+
+// What kind of block, item or lifeform a face is. Any number of flags may be
+// set, possibly even none. For example, sandstone is sand and rock.
+struct BloxdFlags {
+    opaque: bool,     // Opaque blocks, i.e. full cubes with no gaps or holes.
+    emissive: bool,   // Blocks that emit light, e.g. lava and glowing ores.
+    vegetation: bool, // Leaves, grass blocks and leafy plants, e.g. tall grass.
+    dirt: bool,       // Soil, grass blocks included. Rocky Dirt is rock too.
+    sand: bool,       // Sand, Red Sand and every sandstone, which is rock too.
+    rock: bool,       // Stone variants, and more, e.g. gravel, ores and magma.
+
+    // Drawn as block models, so never part of terrain or flagged as opaque.
+    slab: bool,       // Half blocks.
+    stairs: bool,     // Stairs and corner stairs.
+    flat: bool,       // Planes, e.g. tall grass, flowers, crops and cobwebs.
+
+    placed: bool,     // Blocks placed as part of chunks. Not items or vehicles.
+    held: bool,       // Items in a hand, in first or third person.
+    dropped: bool,    // Dropped items, on the ground, on a belt or in a pipe.
+    thrown: bool,     // Items in flight, e.g. snowballs, arrows and rockets.
+
+    lifeform: bool,   // Players, mobs and NPCs. Includes armour and cosmetics.
+}
+
+// Convert a render position to a world position, with possible f32 inaccuracy.
+fn bloxdWorldPosition(position: vec3f) -> vec3f {
+    return position + vec3f(bloxdRenderOffset());
+}
+
+struct BloxdVertexIn {
+    position: vec3f,      // Render position.
+    normal: vec3f,        // Unit vector pointing away from the face.
+    localPosition: vec3f, // A model's local coordinates. 0 for terrain/liquid.
+    flags: BloxdFlags,    // What kind of block, item or lifeform.
+}
+
+struct BloxdVertex {
+    position: vec3f,      // The render position output.
+}
+
+struct BloxdSurfaceIn {
+    colour: vec3f,        // RGB colour = texture * tint * ambient occlusion.
+    alpha: f32,           // Opacity.
+
+    // Enchanted items and armour only, all 0 for anything else.
+    enchantTier: u32,     // 1-5 for Tier 1-5.
+    enchantColour: vec4f, // RGB enchant colour, and its animated alpha.
+    enchantSpeed: f32,    // How fast the pattern moves, faster at higher tiers.
+
+    // Players and mobs only, 0 for anything else: RGB overlay colour, e.g. the
+    // red flash when hurt, and its alpha. bloxdLitColour mixes it into colour.
+    overlayColour: vec4f,
+
+    // These mean the same as in BloxdVertexIn, after the vertex hook.
+    position: vec3f,      // Render position.
+    normal: vec3f,        // Unit vector pointing away from the face.
+    localPosition: vec3f, // A model's local coordinates. 0 for terrain/liquid.
+    flags: BloxdFlags,    // What kind of block, item or lifeform.
+
+    // These are all 0 if the face has no texture. Most models use textureId 0.
+    textureId: u32,       // This face's texture. Compare with bloxdTextureId*.
+    textureRotation: u32, // Quarter turns clockwise, which bloxdTexel applies.
+    uv: vec2f,            // The texture spans 0-1. fract(uv) is drawn.
+    mipLevel: f32,        // Texture mipmap level. 0 = full size, 1 = half, etc.
+}
+
+struct BloxdSurface {
+    colour: vec3f,        // RGB colour output.
+#ifdef BLOXD_ALPHA
+    alpha: f32,           // Opacity output.
+#endif
+    emission: vec3f,      // Emissive RGB, added after lighting, before fog.
+    enchantColour: vec4f, // Enchant output, mixed in by bloxdLitColour.
+    overlayColour: vec4f, // Overlay output, mixed in by bloxdLitColour.
+}
+
+// blockLight, skyLight and heldLight are 0-1, from the 0-15 light levels on an
+// ease-out curve, e.g. 6->0.45, 12->0.92. They all exclude ambientLightColour.
+// bloxdLitColour lights a surface from these as the engine does.
+struct BloxdLightIn {
+    litColour: vec3f,  // Lit and enchanted RGB colour, before emission and fog.
+    directional: f32,  // Summed Lambert from directional lights; 0 if none.
+    diffuse: vec3f,    // The material's RGB response to directional light.
+    emissive: vec3f,   // The material's RGB glow, added to directional light.
+    ambient: vec3f,    // RGB ambient colour, added to directional light.
+    blockLight: vec3f, // RGB block light; 0 when !bloxdLit().
+    skyLight: f32,     // Sky light; 1 when !bloxdLit().
+    ambientLightColour: vec3f, // Minimum RGB light; 1 when !bloxdLit().
+    skyLightColour: vec3f, // RGB colour of skyLight; 1 when !bloxdLit().
+    heldLight: vec3f,  // RGB held light; 0 when !bloxdLit() or no light held.
+    fogColour: vec3f,  // The game's RGB fog colour; 0 when the game has no fog.
+    fogAlpha: f32,     // 0 = no fog, 1 = only fogColour.
+
+    // These are the same as in BloxdSurfaceIn.
+    position: vec3f,      // Render position.
+    normal: vec3f,        // Unit vector pointing away from the face.
+    localPosition: vec3f, // A model's local coordinates. 0 for terrain/liquid.
+    flags: BloxdFlags,    // What kind of block, item or lifeform.
+    textureId: u32,       // This face's texture. Compare with bloxdTextureId*.
+    textureRotation: u32, // Quarter turns clockwise, which bloxdTexel applies.
+    uv: vec2f,            // The texture spans 0-1. fract(uv) is drawn.
+    mipLevel: f32,        // Texture mipmap level. 0 = full size, 1 = half, etc.
+}
+
+struct BloxdLight {
+    colour: vec3f, // RGB colour output.
+}
+
+struct BloxdOpaqueBehind {
+    hit: bool,       // False where nothing opaque is behind (sky).
+    position: vec3f, // The render position; 0 when !hit.
+    distance: f32,   // From the camera; 0 when !hit.
+}
+
+fn bloxdDefaultVertex(vertex: BloxdVertexIn) -> BloxdVertex {
+    return BloxdVertex(vertex.position);
+}
+
+fn bloxdDefaultSurface(surface: BloxdSurfaceIn) -> BloxdSurface {
+    return BloxdSurface(
+        surface.colour,
+#ifdef BLOXD_ALPHA
+        surface.alpha,
+#endif
+        vec3f(0.0),
+        surface.enchantColour,
+        surface.overlayColour,
+    );
+}
+
+// Apply this fragment's fog to colour, as the engine does.
+fn bloxdApplyFog(colour: vec3f, light: BloxdLightIn) -> vec3f {
+    return mix(colour, light.fogColour, light.fogAlpha);
+}
+
+// How the face's material and angle light it: directional light on its
+// diffuse colour, plus its emissive and ambient terms, clamped to 0-1.
+fn bloxdShading(light: BloxdLightIn) -> vec3f {
+    let diffuse = light.directional * light.diffuse;
+    return saturate(diffuse + light.emissive + light.ambient);
+}
+
+// The world's light at this fragment: the brightest of block, sky and held
+// light, none below ambientLightColour.
+fn bloxdWorldLight(light: BloxdLightIn) -> vec3f {
+    let ambientLight = light.ambientLightColour;
+    let blockLight = ambientLight + light.blockLight * (1.0 - ambientLight);
+    let skyLight = mix(ambientLight, light.skyLightColour, light.skyLight);
+    let heldLight = ambientLight + light.heldLight * (1.0 - ambientLight);
+    return max(max(blockLight, skyLight), heldLight);
+}
+
+// The surface's colour lit as the engine does, before emission and fog:
+// mixed with overlayColour, then bloxdShading, then mixed with
+// enchantColour, then bloxdWorldLight.
+fn bloxdLitColour(surface: BloxdSurface, light: BloxdLightIn) -> vec3f {
+    let overlay = surface.overlayColour;
+    let overlaid = mix(surface.colour, overlay.rgb, overlay.a);
+    let shaded = bloxdShading(light) * overlaid;
+    let enchant = surface.enchantColour;
+    let enchanted = mix(shaded, enchant.rgb, enchant.a);
+    return max(enchanted * bloxdWorldLight(light), vec3f(0.0));
+}
+
+fn bloxdDefaultLight(surface: BloxdSurface, light: BloxdLightIn) -> BloxdLight {
+    let lit = bloxdLitColour(surface, light);
+    return BloxdLight(bloxdApplyFog(lit + surface.emission, light));
+}
+
+// All blocks but water and block models use terrain hooks.
+#ifndef BLOXD_STRICT
+// Strict games keep terrain where it is. Without the #ifndef, this hook would
+// turn the whole shader pack off there.
+fn bloxdTerrainVertex(vertex: BloxdVertexIn) -> BloxdVertex {
+    return bloxdDefaultVertex(vertex);
+}
+#endif
+
+fn bloxdTerrainSurface(surface: BloxdSurfaceIn) -> BloxdSurface {
+    return bloxdDefaultSurface(surface);
+}
+
+fn bloxdTerrainLight(surface: BloxdSurface, light: BloxdLightIn) -> BloxdLight {
+    return bloxdDefaultLight(surface, light);
+}
+
+// Water uses liquid hooks. To share code with another hook, define a function
+// and call it from both places.
+#ifndef BLOXD_STRICT
+fn bloxdLiquidVertex(vertex: BloxdVertexIn) -> BloxdVertex {
+    return bloxdDefaultVertex(vertex);
+}
+#endif
+
+fn bloxdLiquidSurface(surface: BloxdSurfaceIn) -> BloxdSurface {
+    return bloxdDefaultSurface(surface);
+}
+
+fn bloxdLiquidLight(surface: BloxdSurface, light: BloxdLightIn) -> BloxdLight {
+    return bloxdDefaultLight(surface, light);
+}
+
+// Models: block models such as slabs and plants, items, players and mobs.
+#ifndef BLOXD_STRICT
+fn bloxdModelVertex(vertex: BloxdVertexIn) -> BloxdVertex {
+    return bloxdDefaultVertex(vertex);
+}
+#endif
+
+fn bloxdModelSurface(surface: BloxdSurfaceIn) -> BloxdSurface {
+    return bloxdDefaultSurface(surface);
+}
+
+fn bloxdModelLight(surface: BloxdSurface, light: BloxdLightIn) -> BloxdLight {
+    return bloxdDefaultLight(surface, light);
+}
 ```
 
 </details>
