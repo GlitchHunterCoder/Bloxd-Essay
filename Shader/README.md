@@ -1068,6 +1068,14 @@ fn bloxdLiquidLight(surface: bloxdSurface, light: bloxdLightIn) -> bloxdLight {}
 
 </summary>
 
+<details>
+
+<summary>
+
+### Update 1
+
+</summary>
+
 ```wgsl
 // The Bloxd shader pack API, apiVersion 5. Read-only, prepended to all packs.
 
@@ -1333,6 +1341,8 @@ fn bloxdModelLight(surface: BloxdSurface, light: BloxdLightIn) -> BloxdLight {
     return bloxdDefaultLight(surface, light);
 }
 ```
+
+</details>
 
 </details>
 
